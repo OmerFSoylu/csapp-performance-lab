@@ -35,7 +35,6 @@
 #endif
 #include "fcyc.h"
 #include "defs.h"
-#include "config.h"
 
 /* Team structure that identifies the students */
 extern team_t team; 
@@ -59,15 +58,12 @@ typedef struct {
     double cpes[DIM_CNT]; /* One CPE result for each dimension */
     char *description;    /* ASCII description of the test function */
     unsigned short valid; /* The function is tested if this is non zero */
+    unsigned short measured; /* The function passed correctness and was timed */
 } bench_t;
 
 /* The range of image dimensions that we will be testing */
 static int test_dim_bilateral[] = {64, 128, 256, 512, 1024};
 static int test_dim_blur[] = {64, 128, 256, 512, 1024};
-
-/* Baseline CPEs (see config.h) */
-static double bilateral_baseline_cpes[] = {B64, B128, B256, B512, B1024};
-static double blur_baseline_cpes[] = {BL64, BL128, BL256, BL512, BL1024};
 
 /* These hold the results for all benchmarks */
 static bench_t benchmarks_bilateral[MAX_BENCHMARKS];
@@ -104,7 +100,8 @@ void add_blur_function(lab_test_func f, char *description)
 {
     benchmarks_blur[blur_benchmark_count].tfunct = f;
     benchmarks_blur[blur_benchmark_count].description = description;
-    benchmarks_blur[blur_benchmark_count].valid = 0;  
+    benchmarks_blur[blur_benchmark_count].valid = 0;
+    benchmarks_blur[blur_benchmark_count].measured = 0;
     blur_benchmark_count++;
 }
 
@@ -114,7 +111,93 @@ void add_bilateral_function(lab_test_func f, char *description)
     benchmarks_bilateral[bilateral_benchmark_count].tfunct = f;
     benchmarks_bilateral[bilateral_benchmark_count].description = description;
     benchmarks_bilateral[bilateral_benchmark_count].valid = 0;
+    benchmarks_bilateral[bilateral_benchmark_count].measured = 0;
     bilateral_benchmark_count++;
+}
+
+static int is_naive_benchmark(const char *description)
+{
+    return description &&
+           (strstr(description, "naive") != NULL ||
+            strstr(description, "Naive") != NULL);
+}
+
+static bench_t *find_naive_baseline(bench_t *benchmarks, int benchmark_count)
+{
+    int i;
+
+    for (i = 0; i < benchmark_count; i++) {
+        if (benchmarks[i].valid &&
+            benchmarks[i].measured &&
+            is_naive_benchmark(benchmarks[i].description)) {
+            return &benchmarks[i];
+        }
+    }
+
+    return NULL;
+}
+
+static void report_results(const char *label, int *dims, bench_t *benchmarks,
+                           int benchmark_count, double *maxmean,
+                           char **maxmean_desc)
+{
+    int i, j;
+    bench_t *baseline = find_naive_baseline(benchmarks, benchmark_count);
+
+    *maxmean = 0.0;
+    *maxmean_desc = NULL;
+
+    if (baseline == NULL) {
+        printf("%s: No measured naive baseline found; speedups unavailable.\n\n",
+               label);
+        return;
+    }
+
+    for (i = 0; i < benchmark_count; i++) {
+        double prod = 1.0;
+        double mean;
+
+        if (!benchmarks[i].valid || !benchmarks[i].measured)
+            continue;
+
+        printf("%s: Version = %s:\n", label, benchmarks[i].description);
+        printf("Dim\t");
+        for (j = 0; j < DIM_CNT; j++)
+            printf("\t%d", dims[j]);
+        printf("\tMean\n");
+
+        printf("Your CPEs");
+        for (j = 0; j < DIM_CNT; j++)
+            printf("\t%.1f", benchmarks[i].cpes[j]);
+        printf("\n");
+
+        printf("Baseline CPEs");
+        for (j = 0; j < DIM_CNT; j++)
+            printf("\t%.1f", baseline->cpes[j]);
+        printf("\n");
+
+        printf("Speedup\t");
+        for (j = 0; j < DIM_CNT; j++) {
+            double ratio;
+
+            if (benchmarks[i].cpes[j] <= 0.0 || baseline->cpes[j] <= 0.0) {
+                printf("Fatal Error: Non-positive CPE value...\n");
+                exit(EXIT_FAILURE);
+            }
+
+            ratio = baseline->cpes[j] / benchmarks[i].cpes[j];
+            prod *= ratio;
+            printf("\t%.1f", ratio);
+        }
+
+        mean = pow(prod, 1.0 / (double)DIM_CNT);
+        printf("\t%.1f\n\n", mean);
+
+        if (mean > *maxmean) {
+            *maxmean = mean;
+            *maxmean_desc = benchmarks[i].description;
+        }
+    }
 }
 
 /* 
@@ -383,9 +466,7 @@ void run_bilateral_benchmark(int idx, int dim)
 
 void test_bilateral(int bench_index) 
 {
-    int i;
     int test_num;
-    char *description = benchmarks_bilateral[bench_index].description;
   
     for (test_num = 0; test_num < DIM_CNT; test_num++) {
 	int dim;
@@ -436,55 +517,7 @@ void test_bilateral(int bench_index)
 	    benchmarks_bilateral[bench_index].cpes[test_num] = cpe;
 	}
     }
-
-    /* 
-     * Print results as a table 
-     */
-    printf("Bilateral: Version = %s:\n", description);
-    printf("Dim\t");
-    for (i = 0; i < DIM_CNT; i++)
-	printf("\t%d", test_dim_bilateral[i]);
-    printf("\tMean\n");
-  
-    printf("Your CPEs");
-    for (i = 0; i < DIM_CNT; i++) {
-	printf("\t%.1f", benchmarks_bilateral[bench_index].cpes[i]);
-    }
-    printf("\n");
-
-    printf("Baseline CPEs");
-    for (i = 0; i < DIM_CNT; i++) {
-	printf("\t%.1f", bilateral_baseline_cpes[i]);
-    }
-    printf("\n");
-
-    /* Compute Speedup */
-    {
-	double prod, ratio, mean;
-	prod = 1.0; /* Geometric mean */
-	printf("Speedup\t");
-	for (i = 0; i < DIM_CNT; i++) {
-	    if (benchmarks_bilateral[bench_index].cpes[i] > 0.0) {
-		ratio = bilateral_baseline_cpes[i]/
-		    benchmarks_bilateral[bench_index].cpes[i];
-	    }
-	    else {
-		printf("Fatal Error: Non-positive CPE value...\n");
-		exit(EXIT_FAILURE);
-	    }
-	    prod *= ratio;
-	    printf("\t%.1f", ratio);
-	}
-
-	/* Geometric mean */
-	mean = pow(prod, 1.0/(double) DIM_CNT);
-	printf("\t%.1f", mean);
-	printf("\n\n");
-	if (mean > bilateral_maxmean) {
-	    bilateral_maxmean = mean;
-	    bilateral_maxmean_desc = benchmarks_bilateral[bench_index].description;
-	}
-    }
+    benchmarks_bilateral[bench_index].measured = 1;
 
 
 #ifdef DEBUG
@@ -500,9 +533,7 @@ void run_blur_benchmark(int idx, int dim)
 
 void test_blur(int bench_index) 
 {
-    int i;
     int test_num;
-    char *description = benchmarks_blur[bench_index].description;
   
     for(test_num=0; test_num < DIM_CNT; test_num++) {
 	int dim;
@@ -553,52 +584,7 @@ void test_blur(int bench_index)
 	    benchmarks_blur[bench_index].cpes[test_num] = cpe;
 	}
     }
-
-    /* Print results as a table */
-    printf("Blur: Version = %s:\n", description);
-    printf("Dim\t");
-    for (i = 0; i < DIM_CNT; i++)
-	printf("\t%d", test_dim_blur[i]);
-    printf("\tMean\n");
-  
-    printf("Your CPEs");
-    for (i = 0; i < DIM_CNT; i++) {
-	printf("\t%.1f", benchmarks_blur[bench_index].cpes[i]);
-    }
-    printf("\n");
-
-    printf("Baseline CPEs");
-    for (i = 0; i < DIM_CNT; i++) {
-	printf("\t%.1f", blur_baseline_cpes[i]);
-    }
-    printf("\n");
-
-    /* Compute speedup */
-    {
-	double prod, ratio, mean;
-	prod = 1.0; /* Geometric mean */
-	printf("Speedup\t");
-	for (i = 0; i < DIM_CNT; i++) {
-	    if (benchmarks_blur[bench_index].cpes[i] > 0.0) {
-		ratio = blur_baseline_cpes[i]/
-		    benchmarks_blur[bench_index].cpes[i];
-	    }
-	    else {
-		printf("Fatal Error: Non-positive CPE value...\n");
-		exit(EXIT_FAILURE);
-	    }
-	    prod *= ratio;
-	    printf("\t%.1f", ratio);
-	}
-	/* Geometric mean */
-	mean = pow(prod, 1.0/(double) DIM_CNT);
-	printf("\t%.1f", mean);
-	printf("\n\n");
-	if (mean > blur_maxmean) {
-	    blur_maxmean = mean;
-	    blur_maxmean_desc = benchmarks_blur[bench_index].description;
-	}
-    }
+    benchmarks_blur[bench_index].measured = 1;
 
     return;  
 }
@@ -722,10 +708,12 @@ int main(int argc, char *argv[])
 	benchmarks_bilateral[0].tfunct = bilateral;
 	benchmarks_bilateral[0].description = "bilateral() function";
 	benchmarks_bilateral[0].valid = 1;
+	benchmarks_bilateral[0].measured = 0;
 
 	benchmarks_blur[0].tfunct = blur;
 	benchmarks_blur[0].description = "blur() function";
 	benchmarks_blur[0].valid = 1;
+	benchmarks_blur[0].measured = 0;
     }
 
     /* 
@@ -795,24 +783,26 @@ int main(int argc, char *argv[])
 	    test_blur(i);
     }
 
+    report_results("Bilateral", test_dim_bilateral, benchmarks_bilateral,
+		   bilateral_benchmark_count, &bilateral_maxmean,
+		   &bilateral_maxmean_desc);
+    report_results("Blur", test_dim_blur, benchmarks_blur,
+		   blur_benchmark_count, &blur_maxmean, &blur_maxmean_desc);
+
 
     if (autograder) {
 	printf("\nbestscores:%.1f:%.1f:\n", bilateral_maxmean, blur_maxmean);
     }
     else {
+	const char *best_bilateral = bilateral_maxmean_desc ? bilateral_maxmean_desc : "N/A";
+	const char *best_blur = blur_maxmean_desc ? blur_maxmean_desc : "N/A";
 	printf("Summary of Your Best Scores:\n");
-	printf("  Bilateral: %3.1f (%s)\n", bilateral_maxmean, bilateral_maxmean_desc);
-	printf("  Blur: %3.1f (%s)\n", blur_maxmean, blur_maxmean_desc);
+	printf("  Bilateral: %3.1f (%s)\n", bilateral_maxmean, best_bilateral);
+	printf("  Blur: %3.1f (%s)\n", blur_maxmean, best_blur);
     }
 
     return 0;
 }
-
-
-
-
-
-
 
 
 

@@ -43,8 +43,7 @@ endif
 OBJS = driver.o kernels.o fcyc.o clock.o
 
 all: driver
-
-driver: $(OBJS) fcyc.h clock.h defs.h config.h
+driver: $(OBJS) fcyc.h clock.h defs.h
 	$(CC) $(CFLAGS) $(OBJS) $(LIBS) -o driver
 
 handin:
